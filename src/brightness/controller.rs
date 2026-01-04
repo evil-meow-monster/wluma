@@ -7,7 +7,7 @@ use super::Brightness;
 use std::thread;
 use std::time::Duration;
 
-const TRANSITION_MAX_MS: u64 = 200;
+const TRANSITION_MAX_MS: u64 = 3000;
 const TRANSITION_STEP_MS: u64 = 1;
 const WAITING_SLEEP_MS: u64 = 100;
 
