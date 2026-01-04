@@ -42,14 +42,28 @@ pub struct OutputByType {
     pub ddcutil: Vec<DdcUtilOutput>,
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Predictor {
-    #[default]
-    Adaptive,
+    Adaptive {
+        #[serde(default = "default_luma_threshold")]
+        luma_threshold: u8,
+    },
     Manual {
         thresholds: HashMap<String, HashMap<String, u64>>,
     },
+}
+
+impl Default for Predictor {
+    fn default() -> Self {
+        Predictor::Adaptive {
+            luma_threshold: default_luma_threshold(),
+        }
+    }
+}
+
+pub fn default_luma_threshold() -> u8 {
+    5
 }
 
 #[derive(Deserialize, Debug)]

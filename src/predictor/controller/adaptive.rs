@@ -20,6 +20,7 @@ pub struct Controller {
     next_als: Option<String>,
     next_als_cooldown: u8,
     output_name: String,
+    luma_threshold: u8,
 }
 
 impl Controller {
@@ -29,6 +30,7 @@ impl Controller {
         als_rx: Receiver<String>,
         stateful: bool,
         output_name: &str,
+        luma_threshold: u8,
     ) -> Self {
         let data = if stateful {
             Data::load(output_name)
@@ -49,6 +51,7 @@ impl Controller {
             next_als: None,
             next_als_cooldown: 0,
             output_name: output_name.to_string(),
+            luma_threshold,
         }
     }
 
@@ -133,17 +136,15 @@ impl Controller {
         log::debug!("[{}] Learning {pending:?}", self.output_name);
 
         self.data.entries.retain(|entry| {
+            // Keep data entries that are either:
+            // 1. In a different environment (different lux)
+            // 2. Same environment but luma diff >= 5
             let different_env = entry.lux != pending.lux;
+            let luma_diff = (entry.luma as i16 - pending.luma as i16).abs();
+            let sufficient_luma_diff =
+                entry.lux == pending.lux && luma_diff >= self.luma_threshold as i16;
 
-            let same_env_darker_screen = entry.lux == pending.lux
-                && entry.luma < pending.luma
-                && entry.brightness >= pending.brightness;
-
-            let same_env_brighter_screen = entry.lux == pending.lux
-                && entry.luma > pending.luma
-                && entry.brightness <= pending.brightness;
-
-            different_env || same_env_darker_screen || same_env_brighter_screen
+            different_env || sufficient_luma_diff
         });
 
         self.data.entries.push(pending);

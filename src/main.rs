@@ -101,15 +101,18 @@ async fn main() {
                                         ),
                                     )
                                 }
-                                config::Predictor::Adaptive => predictor::Controller::Adaptive(
-                                    predictor::controller::adaptive::Controller::new(
-                                        prediction_tx,
-                                        user_rx,
-                                        als_rx,
-                                        true,
-                                        &output_name,
-                                    ),
-                                ),
+                                config::Predictor::Adaptive { luma_threshold } => {
+                                    predictor::Controller::Adaptive(
+                                        predictor::controller::adaptive::Controller::new(
+                                            prediction_tx,
+                                            user_rx,
+                                            als_rx,
+                                            true,
+                                            &output_name,
+                                            luma_threshold,
+                                        ),
+                                    )
+                                }
                             };
 
                             frame_capturer.run(&output_name, controller).await;

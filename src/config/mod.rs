@@ -12,7 +12,7 @@ pub fn load() -> Result<app::Config> {
 
 fn match_predictor(predictor: file::Predictor) -> app::Predictor {
     match predictor {
-        file::Predictor::Adaptive => app::Predictor::Adaptive,
+        file::Predictor::Adaptive { luma_threshold } => app::Predictor::Adaptive { luma_threshold },
         file::Predictor::Manual { thresholds } => app::Predictor::Manual {
             thresholds: thresholds
                 .into_iter()
@@ -92,7 +92,9 @@ fn parse() -> Result<app::Config, toml::de::Error> {
                     path: k.path,
                     min_brightness: 0,
                     capturer: Capturer::None,
-                    predictor: app::Predictor::Adaptive,
+                    predictor: app::Predictor::Adaptive {
+                        luma_threshold: file::default_luma_threshold(),
+                    },
                 })
             }))
             .collect(),

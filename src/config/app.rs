@@ -44,7 +44,9 @@ pub enum Als {
 
 #[derive(Debug, Clone)]
 pub enum Predictor {
-    Adaptive,
+    Adaptive {
+        luma_threshold: u8,
+    },
     Manual {
         thresholds: HashMap<String, HashMap<u8, u64>>,
     },
