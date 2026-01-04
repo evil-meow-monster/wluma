@@ -176,11 +176,9 @@ impl Controller {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use itertools::{iproduct, Itertools};
     use macro_rules_attribute::apply;
     use smol::channel;
     use smol_macros::test;
-    use std::collections::HashSet;
 
     const ALS_DARK: &str = "dark";
     const ALS_DIM: &str = "dim";
@@ -192,7 +190,7 @@ mod tests {
         let (prediction_tx, prediction_rx) = channel::bounded(128);
         als_tx.send(ALS_BRIGHT.to_string()).await?;
         user_tx.send(0).await?;
-        let controller = Controller::new(prediction_tx, user_rx, als_rx, false, "Dell 1");
+        let controller = Controller::new(prediction_tx, user_rx, als_rx, false, "Dell 1", 5);
         Ok((controller, user_tx, prediction_rx))
     }
 
@@ -276,48 +274,84 @@ mod tests {
 
         let pending = Entry::new(ALS_DIM, 20, 30);
 
-        let all_als = [ALS_DARK, ALS_DIM, ALS_BRIGHT];
-        let all_combinations: HashSet<_> = iproduct!(-1i32..=1, -1i32..=1, -1i32..=1)
-            .map(|(i, j, k)| Entry::new(all_als[(1 + i) as usize], (20 + j) as u8, (30 + k) as u64))
-            .collect();
+        // Create test entries covering all scenarios
+        let mut test_entries = Vec::new();
 
-        let to_be_deleted: HashSet<_> = vec![
-            // same env darker screen
-            Entry::new(ALS_DIM, 19, 29),
-            // same env same screen
-            Entry::new(ALS_DIM, 20, 29),
-            Entry::new(ALS_DIM, 20, 31),
-            // same env brighter screen
-            Entry::new(ALS_DIM, 21, 31),
-        ]
-        .into_iter()
-        .collect();
+        // Different environments (should be kept regardless of luma)
+        for luma in 15..=25 {
+            test_entries.push(Entry::new(ALS_DARK, luma, 100));
+            test_entries.push(Entry::new(ALS_BRIGHT, luma, 200));
+        }
 
-        controller.data.entries = all_combinations.iter().cloned().collect_vec();
+        // Same environment (ALS_DIM) - entries with luma difference >= 5 (should be kept)
+        test_entries.push(Entry::new(ALS_DIM, 10, 50)); // diff = 10
+        test_entries.push(Entry::new(ALS_DIM, 15, 60)); // diff = 5
+        test_entries.push(Entry::new(ALS_DIM, 25, 70)); // diff = 5
+        test_entries.push(Entry::new(ALS_DIM, 30, 80)); // diff = 10
+
+        // Same environment (ALS_DIM) - entries with luma difference < 5 (should be deleted)
+        let to_be_deleted = vec![
+            Entry::new(ALS_DIM, 16, 90), // diff = 4
+            Entry::new(ALS_DIM, 17, 91), // diff = 3
+            Entry::new(ALS_DIM, 18, 92), // diff = 2
+            Entry::new(ALS_DIM, 19, 93), // diff = 1
+            Entry::new(ALS_DIM, 20, 94), // diff = 0 (exact same luma)
+            Entry::new(ALS_DIM, 21, 95), // diff = 1
+            Entry::new(ALS_DIM, 22, 96), // diff = 2
+            Entry::new(ALS_DIM, 23, 97), // diff = 3
+            Entry::new(ALS_DIM, 24, 98), // diff = 4
+        ];
+        test_entries.extend(to_be_deleted.clone());
+
+        controller.data.entries = test_entries;
         controller.pending = Some(pending);
 
         controller.learn();
 
-        let to_remain: HashSet<_> = all_combinations.difference(&to_be_deleted).collect();
-        let remained = controller.data.entries.iter().collect();
+        // Check that all entries with different lux were kept
+        for luma in 15..=25 {
+            assert!(controller
+                .data
+                .entries
+                .contains(&Entry::new(ALS_DARK, luma, 100)));
+            assert!(controller
+                .data
+                .entries
+                .contains(&Entry::new(ALS_BRIGHT, luma, 200)));
+        }
 
-        assert_eq!(
-            Vec::<&&Entry>::new(),
-            to_remain.difference(&remained).collect_vec(),
-            "unexpected entries were removed"
-        );
+        // Check that same-env entries with sufficient luma difference were kept
+        assert!(controller
+            .data
+            .entries
+            .contains(&Entry::new(ALS_DIM, 10, 50)));
+        assert!(controller
+            .data
+            .entries
+            .contains(&Entry::new(ALS_DIM, 15, 60)));
+        assert!(controller
+            .data
+            .entries
+            .contains(&Entry::new(ALS_DIM, 25, 70)));
+        assert!(controller
+            .data
+            .entries
+            .contains(&Entry::new(ALS_DIM, 30, 80)));
 
-        assert_eq!(
-            Vec::<&&Entry>::new(),
-            remained.difference(&to_remain).collect_vec(),
-            "some entries were not removed"
-        );
+        // Check that same-env entries with insufficient luma difference were deleted
+        for entry in &to_be_deleted {
+            assert!(!controller.data.entries.contains(entry));
+        }
 
-        assert_eq!(
-            to_remain.len(),
-            controller.data.entries.len(),
-            "duplicate entries remained"
-        );
+        // Check that the pending entry was added
+        assert!(controller
+            .data
+            .entries
+            .contains(&Entry::new(ALS_DIM, 20, 30)));
+
+        // Verify total count: kept entries + pending entry
+        let kept_count = 11 * 2 + 4; // 11 lumas * 2 different lux + 4 same-env kept
+        assert_eq!(kept_count + 1, controller.data.entries.len());
 
         Ok(())
     }
