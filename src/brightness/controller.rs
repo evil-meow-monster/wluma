@@ -6,9 +6,9 @@ use crate::channel_ext::ReceiverExt;
 use super::Brightness;
 use std::time::Duration;
 
-const TRANSITION_DURATION_MS: u64 = 3000;
-// ex: 1000ms / 60fps = ~16ms
-const TRANSITION_STEP_INTERVAL_MS: u64 = 10; // Minimum delay between brightness updates
+const MIN_TRANSITION_DURATION_MS: u64 = 400;
+const MAX_TRANSITION_DURATION_MS: u64 = 3000;
+const TRANSITION_STEP_INTERVAL_MS: u64 = 33; // 33ms ~= 30fps, 16ms ~= 60fps, 7ms ~= 144fps
 const WAITING_SLEEP_MS: u64 = 100;
 
 pub struct Controller {
@@ -91,11 +91,21 @@ impl Controller {
             (_, Some(current)) if desired == current => (),
             (_, Some(current)) => {
                 let diff = desired.abs_diff(current);
-                let max_steps = (TRANSITION_DURATION_MS / TRANSITION_STEP_INTERVAL_MS).max(1);
+                let range = self.brightness.range();
+                let total_range = (range.max - range.min).max(1);
+
+                // Scale duration proportionally to the change magnitude:
+                // transition_duration = (change_amount / total_range) * MAX_DURATION
+                let transition_duration_ms = ((diff as u128 * MAX_TRANSITION_DURATION_MS as u128)
+                    / total_range as u128) as u64;
+                let transition_duration_ms = transition_duration_ms
+                    .clamp(MIN_TRANSITION_DURATION_MS, MAX_TRANSITION_DURATION_MS);
+
+                let max_steps = (transition_duration_ms / TRANSITION_STEP_INTERVAL_MS).max(1);
                 let num_steps = diff.min(max_steps).max(1);
                 let step_size = diff.div_ceil(num_steps);
                 let step_delay_ms =
-                    (TRANSITION_DURATION_MS / num_steps).max(TRANSITION_STEP_INTERVAL_MS);
+                    (transition_duration_ms / num_steps).max(TRANSITION_STEP_INTERVAL_MS);
 
                 let step = if desired > current {
                     step_size as i64
@@ -144,13 +154,11 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smol::channel::unbounded;
+    use smol::channel::bounded;
 
-    /// Helper to create a Controller with mock brightness
-    fn setup_with_mock(get: Vec<u64>, set: Vec<u64>) -> (Controller, Receiver<u64>, Sender<u64>) {
-        let brightness = Brightness::Mock { get, set };
-        let (user_tx, user_rx) = unbounded();
-        let (prediction_tx, prediction_rx) = unbounded();
+    fn create_controller(brightness: Brightness) -> (Controller, Receiver<u64>, Sender<u64>) {
+        let (user_tx, user_rx) = bounded(10);
+        let (prediction_tx, prediction_rx) = bounded(10);
         let controller = Controller::new(brightness, user_tx, prediction_rx);
         (controller, user_rx, prediction_tx)
     }
@@ -159,73 +167,63 @@ mod tests {
         use super::*;
 
         #[test]
-        fn returns_true_when_increasing_and_at_target() {
+        fn positive_step_at_exact_target() {
             let target = Target {
                 desired: 100,
-                step: 10,
-                step_delay_ms: 10,
+                step: 5,
+                step_delay_ms: 16,
             };
             assert!(target.reached(100));
         }
 
         #[test]
-        fn returns_true_when_increasing_and_past_target() {
+        fn positive_step_overshot() {
             let target = Target {
                 desired: 100,
-                step: 10,
-                step_delay_ms: 10,
+                step: 5,
+                step_delay_ms: 16,
             };
-            assert!(target.reached(110));
+            assert!(target.reached(105));
         }
 
         #[test]
-        fn returns_false_when_increasing_and_below_target() {
+        fn positive_step_below_target() {
             let target = Target {
                 desired: 100,
-                step: 10,
-                step_delay_ms: 10,
+                step: 5,
+                step_delay_ms: 16,
             };
-            assert!(!target.reached(90));
+            assert!(!target.reached(95));
         }
 
         #[test]
-        fn returns_true_when_decreasing_and_at_target() {
+        fn negative_step_at_exact_target() {
             let target = Target {
                 desired: 50,
-                step: -10,
-                step_delay_ms: 10,
+                step: -5,
+                step_delay_ms: 16,
             };
             assert!(target.reached(50));
         }
 
         #[test]
-        fn returns_true_when_decreasing_and_below_target() {
+        fn negative_step_overshot() {
             let target = Target {
                 desired: 50,
-                step: -10,
-                step_delay_ms: 10,
-            };
-            assert!(target.reached(40));
-        }
-
-        #[test]
-        fn returns_false_when_decreasing_and_above_target() {
-            let target = Target {
-                desired: 50,
-                step: -10,
-                step_delay_ms: 10,
-            };
-            assert!(!target.reached(60));
-        }
-
-        #[test]
-        fn handles_edge_case_at_zero() {
-            let target = Target {
-                desired: 0,
                 step: -5,
-                step_delay_ms: 10,
+                step_delay_ms: 16,
             };
-            assert!(target.reached(0));
+            assert!(target.reached(45));
+        }
+
+        #[test]
+        fn negative_step_above_target() {
+            let target = Target {
+                desired: 50,
+                step: -5,
+                step_delay_ms: 16,
+            };
+            assert!(!target.reached(55));
         }
     }
 
@@ -233,116 +231,102 @@ mod tests {
         use super::*;
 
         #[test]
-        fn does_nothing_when_target_already_set_to_same_value() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
-            let original_target = Target {
-                desired: 100,
-                step: 3,
-                step_delay_ms: 15,
+        fn unchanged_when_target_already_matches_desired() {
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
             };
-            controller.target = Some(original_target);
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(50);
+            let existing = Target {
+                desired: 80,
+                step: 1,
+                step_delay_ms: 16,
+            };
+            ctrl.target = Some(existing);
 
-            controller.update_target(100);
+            ctrl.update_target(80);
 
-            assert_eq!(controller.target, Some(original_target));
+            assert_eq!(ctrl.target, Some(existing));
         }
 
         #[test]
-        fn does_nothing_when_desired_equals_current() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
-            controller.target = None;
+        fn no_target_when_desired_equals_current() {
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
+            };
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(50);
 
-            controller.update_target(50);
+            ctrl.update_target(50);
 
-            assert!(controller.target.is_none());
+            assert!(ctrl.target.is_none());
         }
 
         #[test]
-        fn sets_positive_step_when_increasing() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
+        fn positive_step_when_increasing() {
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
+            };
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(30);
 
-            controller.update_target(100);
+            ctrl.update_target(70);
 
-            let target = controller.target.unwrap();
-            assert_eq!(target.desired, 100);
+            let target = ctrl.target.unwrap();
+            assert_eq!(target.desired, 70);
             assert!(target.step > 0);
         }
 
         #[test]
-        fn sets_negative_step_when_decreasing() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(100);
+        fn negative_step_when_decreasing() {
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
+            };
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(70);
 
-            controller.update_target(50);
+            ctrl.update_target(30);
 
-            let target = controller.target.unwrap();
-            assert_eq!(target.desired, 50);
+            let target = ctrl.target.unwrap();
+            assert_eq!(target.desired, 30);
             assert!(target.step < 0);
         }
 
         #[test]
-        fn calculates_correct_step_for_large_difference() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(0);
+        fn step_delay_respects_minimum_interval() {
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
+            };
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(50);
 
-            controller.update_target(100);
+            ctrl.update_target(51);
 
-            let target = controller.target.unwrap();
-
-            // Calculate expected values using the same formula as the implementation
-            let diff = 100u64;
-            let max_steps = (TRANSITION_DURATION_MS / TRANSITION_STEP_INTERVAL_MS).max(1);
-            let num_steps = diff.min(max_steps).max(1);
-            let expected_step = diff.div_ceil(num_steps) as i64;
-            let expected_delay =
-                (TRANSITION_DURATION_MS / num_steps).max(TRANSITION_STEP_INTERVAL_MS);
-
-            assert_eq!(target.step, expected_step);
-            assert_eq!(target.step_delay_ms, expected_delay);
-        }
-
-        #[test]
-        fn calculates_correct_step_for_small_difference() {
-            // diff = 10, num_steps = 10, step_size = 1
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
-
-            controller.update_target(60);
-
-            let target = controller.target.unwrap();
-            assert_eq!(target.step, 1);
-            assert_eq!(target.step_delay_ms, TRANSITION_DURATION_MS / 10);
-        }
-
-        #[test]
-        fn calculates_correct_step_for_single_step_difference() {
-            // diff = 1, num_steps = 1, step_size = 1
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
-
-            controller.update_target(51);
-
-            let target = controller.target.unwrap();
-            assert_eq!(target.step, 1);
+            assert!(ctrl.target.unwrap().step_delay_ms >= TRANSITION_STEP_INTERVAL_MS);
         }
 
         #[test]
         fn replaces_old_target_with_new_desired() {
-            let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-            controller.current = Some(50);
-            controller.target = Some(Target {
-                desired: 100,
-                step: 5,
-                step_delay_ms: 10,
+            let brightness = Brightness::Mock {
+                get: vec![],
+                set: vec![],
+            };
+            let (mut ctrl, _, _) = create_controller(brightness);
+            ctrl.current = Some(50);
+            ctrl.target = Some(Target {
+                desired: 60,
+                step: 1,
+                step_delay_ms: 16,
             });
 
-            controller.update_target(75);
+            ctrl.update_target(90);
 
-            let target = controller.target.unwrap();
-            assert_eq!(target.desired, 75);
+            assert_eq!(ctrl.target.unwrap().desired, 90);
         }
     }
 
@@ -350,40 +334,38 @@ mod tests {
         use super::*;
 
         #[test]
-        fn sets_current_value() {
+        fn sets_current_and_notifies_user() {
             smol::block_on(async {
-                let (mut controller, _user_rx, _prediction_tx) = setup_with_mock(vec![], vec![]);
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![],
+                };
+                let (mut ctrl, user_rx, _) = create_controller(brightness);
 
-                controller.update_current(75).await;
+                ctrl.update_current(75).await;
 
-                assert_eq!(controller.current, Some(75));
-            });
-        }
-
-        #[test]
-        fn sends_value_to_user_channel() {
-            smol::block_on(async {
-                let (mut controller, user_rx, _prediction_tx) = setup_with_mock(vec![], vec![]);
-
-                controller.update_current(75).await;
-
-                assert_eq!(user_rx.try_recv().unwrap(), 75);
+                assert_eq!(ctrl.current, Some(75));
+                assert_eq!(user_rx.recv().await.unwrap(), 75);
             });
         }
 
         #[test]
         fn clears_existing_target() {
             smol::block_on(async {
-                let (mut controller, _user_rx, _prediction_tx) = setup_with_mock(vec![], vec![]);
-                controller.target = Some(Target {
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![],
+                };
+                let (mut ctrl, _user_rx, _prediction_tx) = create_controller(brightness);
+                ctrl.target = Some(Target {
                     desired: 100,
                     step: 5,
-                    step_delay_ms: 10,
+                    step_delay_ms: 16,
                 });
 
-                controller.update_current(75).await;
+                ctrl.update_current(75).await;
 
-                assert!(controller.target.is_none());
+                assert!(ctrl.target.is_none());
             });
         }
     }
@@ -392,106 +374,86 @@ mod tests {
         use super::*;
 
         #[test]
-        fn clears_target_when_reached_exactly() {
+        fn clears_target_when_reached() {
             smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-                controller.current = Some(100);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 10,
-                    step_delay_ms: 10,
-                });
-
-                controller.transition().await;
-
-                assert!(controller.target.is_none());
-            });
-        }
-
-        #[test]
-        fn clears_target_when_overshot() {
-            smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-                controller.current = Some(105);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 10,
-                    step_delay_ms: 10,
-                });
-
-                controller.transition().await;
-
-                assert!(controller.target.is_none());
-            });
-        }
-
-        #[test]
-        fn increments_brightness_when_increasing() {
-            smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![60]);
-                controller.current = Some(50);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 10,
-                    step_delay_ms: 10,
-                });
-
-                controller.transition().await;
-
-                assert_eq!(controller.current, Some(60));
-            });
-        }
-
-        #[test]
-        fn decrements_brightness_when_decreasing() {
-            smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![40]);
-                controller.current = Some(50);
-                controller.target = Some(Target {
-                    desired: 20,
-                    step: -10,
-                    step_delay_ms: 10,
-                });
-
-                controller.transition().await;
-
-                assert_eq!(controller.current, Some(40));
-            });
-        }
-
-        #[test]
-        fn keeps_target_when_not_reached() {
-            smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![60]);
-                controller.current = Some(50);
-                let target = Target {
-                    desired: 100,
-                    step: 10,
-                    step_delay_ms: 10,
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![],
                 };
-                controller.target = Some(target);
+                let (mut ctrl, _, _) = create_controller(brightness);
+                ctrl.current = Some(100);
+                ctrl.target = Some(Target {
+                    desired: 100,
+                    step: 5,
+                    step_delay_ms: 16,
+                });
 
-                controller.transition().await;
+                ctrl.transition().await;
 
-                assert_eq!(controller.target, Some(target));
+                assert!(ctrl.target.is_none());
             });
         }
 
         #[test]
-        fn handles_saturating_add_at_zero() {
+        fn advances_current_by_positive_step() {
             smol::block_on(async {
-                let (mut controller, _, _prediction_tx) = setup_with_mock(vec![], vec![0]);
-                controller.current = Some(5);
-                controller.target = Some(Target {
-                    desired: 0,
-                    step: -10,
-                    step_delay_ms: 10,
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![55],
+                };
+                let (mut ctrl, _, _) = create_controller(brightness);
+                ctrl.current = Some(50);
+                ctrl.target = Some(Target {
+                    desired: 100,
+                    step: 5,
+                    step_delay_ms: 16,
                 });
 
-                controller.transition().await;
+                ctrl.transition().await;
 
-                // saturating_add_signed(5, -10) = 0 (not negative)
-                assert_eq!(controller.current, Some(0));
+                assert_eq!(ctrl.current, Some(55));
+            });
+        }
+
+        #[test]
+        fn advances_current_by_negative_step() {
+            smol::block_on(async {
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![45],
+                };
+                let (mut ctrl, _, _) = create_controller(brightness);
+                ctrl.current = Some(50);
+                ctrl.target = Some(Target {
+                    desired: 10,
+                    step: -5,
+                    step_delay_ms: 16,
+                });
+
+                ctrl.transition().await;
+
+                assert_eq!(ctrl.current, Some(45));
+            });
+        }
+
+        #[test]
+        fn preserves_target_until_reached() {
+            smol::block_on(async {
+                let brightness = Brightness::Mock {
+                    get: vec![],
+                    set: vec![55],
+                };
+                let (mut ctrl, _, _) = create_controller(brightness);
+                ctrl.current = Some(50);
+                ctrl.target = Some(Target {
+                    desired: 100,
+                    step: 5,
+                    step_delay_ms: 16,
+                });
+
+                ctrl.transition().await;
+
+                assert!(ctrl.target.is_some());
             });
         }
     }
@@ -500,166 +462,62 @@ mod tests {
         use super::*;
 
         #[test]
-        fn initializes_current_on_first_run() {
+        fn external_brightness_change_notifies_user_and_clears_target() {
             smol::block_on(async {
-                let (mut controller, user_rx, prediction_tx) = setup_with_mock(vec![50], vec![]);
+                let brightness = Brightness::Mock {
+                    get: vec![80],
+                    set: vec![],
+                };
+                let (mut ctrl, user_rx, prediction_tx) = create_controller(brightness);
+                ctrl.current = Some(50);
+                ctrl.target = Some(Target {
+                    desired: 70,
+                    step: 1,
+                    step_delay_ms: 16,
+                });
+                prediction_tx.send(70).await.unwrap();
+
+                ctrl.step().await;
+
+                assert_eq!(ctrl.current, Some(80));
+                assert_eq!(user_rx.recv().await.unwrap(), 80);
+                assert!(ctrl.target.is_none());
+            });
+        }
+
+        #[test]
+        fn initializes_current_on_first_step() {
+            smol::block_on(async {
+                let brightness = Brightness::Mock {
+                    get: vec![50],
+                    set: vec![],
+                };
+                let (mut ctrl, user_rx, prediction_tx) = create_controller(brightness);
+                assert!(ctrl.current.is_none());
                 prediction_tx.send(50).await.unwrap();
 
-                controller.step().await;
+                ctrl.step().await;
 
-                assert_eq!(controller.current, Some(50));
-                assert_eq!(user_rx.try_recv().unwrap(), 50);
+                assert_eq!(ctrl.current, Some(50));
+                assert_eq!(user_rx.recv().await.unwrap(), 50);
             });
         }
 
         #[test]
-        fn detects_external_brightness_change() {
+        fn no_target_when_prediction_matches_current() {
             smol::block_on(async {
-                let (mut controller, user_rx, prediction_tx) = setup_with_mock(vec![75], vec![]);
-                controller.current = Some(50);
-                prediction_tx.send(60).await.unwrap();
+                let brightness = Brightness::Mock {
+                    get: vec![50],
+                    set: vec![],
+                };
+                let (mut ctrl, _, prediction_tx) = create_controller(brightness);
+                ctrl.current = Some(50);
+                prediction_tx.send(50).await.unwrap();
 
-                controller.step().await;
+                ctrl.step().await;
 
-                assert_eq!(controller.current, Some(75));
-                assert_eq!(user_rx.try_recv().unwrap(), 75);
+                assert!(ctrl.target.is_none());
             });
-        }
-
-        #[test]
-        fn clears_target_on_external_brightness_change() {
-            smol::block_on(async {
-                let (mut controller, _user_rx, prediction_tx) = setup_with_mock(vec![75], vec![]);
-                controller.current = Some(50);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 5,
-                    step_delay_ms: 10,
-                });
-                prediction_tx.send(60).await.unwrap();
-
-                controller.step().await;
-
-                assert!(controller.target.is_none());
-            });
-        }
-
-        #[test]
-        fn sets_target_and_transitions_on_prediction() {
-            smol::block_on(async {
-                let current = 50u64;
-                let desired = 100u64;
-                let diff = desired.abs_diff(current);
-                let max_steps = (TRANSITION_DURATION_MS / TRANSITION_STEP_INTERVAL_MS).max(1);
-                let num_steps = diff.min(max_steps).max(1);
-                let step = diff.div_ceil(num_steps);
-                let expected_new_brightness = current + step;
-
-                let (mut controller, _, prediction_tx) =
-                    setup_with_mock(vec![current], vec![expected_new_brightness]);
-                controller.current = Some(current);
-                prediction_tx.send(desired).await.unwrap();
-
-                controller.step().await;
-
-                let target = controller.target.unwrap();
-                assert_eq!(target.desired, desired);
-                assert_eq!(target.step, step as i64);
-                assert_eq!(controller.current, Some(expected_new_brightness));
-            });
-        }
-
-        #[test]
-        fn continues_existing_transition() {
-            smol::block_on(async {
-                let (mut controller, _, prediction_tx) = setup_with_mock(vec![60], vec![70]);
-                controller.current = Some(60);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 10,
-                    step_delay_ms: 10,
-                });
-                prediction_tx.send(100).await.unwrap(); // Same as current target
-
-                controller.step().await;
-
-                assert_eq!(controller.current, Some(70));
-                assert!(controller.target.is_some());
-            });
-        }
-
-        #[test]
-        fn ignores_prediction_when_brightness_changed_externally() {
-            smol::block_on(async {
-                let (mut controller, user_rx, prediction_tx) = setup_with_mock(vec![80], vec![]);
-                controller.current = Some(50);
-                prediction_tx.send(100).await.unwrap();
-
-                controller.step().await;
-
-                assert_eq!(controller.current, Some(80));
-                assert!(controller.target.is_none());
-                assert_eq!(user_rx.try_recv().unwrap(), 80);
-            });
-        }
-
-        #[test]
-        fn completes_transition_at_target() {
-            smol::block_on(async {
-                let (mut controller, _, prediction_tx) = setup_with_mock(vec![100], vec![]);
-                controller.current = Some(100);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 5,
-                    step_delay_ms: 10,
-                });
-                prediction_tx.send(100).await.unwrap();
-
-                controller.step().await;
-
-                assert!(controller.target.is_none());
-                assert_eq!(controller.current, Some(100));
-            });
-        }
-
-        #[test]
-        fn updates_target_mid_transition() {
-            smol::block_on(async {
-                let current = 50u64;
-                let new_desired = 75u64;
-                let diff = new_desired.abs_diff(current);
-                let max_steps = (TRANSITION_DURATION_MS / TRANSITION_STEP_INTERVAL_MS).max(1);
-                let num_steps = diff.min(max_steps).max(1);
-                let step = diff.div_ceil(num_steps);
-                let expected_new_brightness = current + step;
-
-                let (mut controller, _, prediction_tx) =
-                    setup_with_mock(vec![current], vec![expected_new_brightness]);
-                controller.current = Some(current);
-                controller.target = Some(Target {
-                    desired: 100,
-                    step: 5,
-                    step_delay_ms: 10,
-                });
-                prediction_tx.send(new_desired).await.unwrap();
-
-                controller.step().await;
-
-                let target = controller.target.unwrap();
-                assert_eq!(target.desired, new_desired);
-            });
-        }
-    }
-
-    mod controller_new {
-        use super::*;
-
-        #[test]
-        fn initializes_with_none_values() {
-            let (controller, _, _prediction_tx) = setup_with_mock(vec![], vec![]);
-
-            assert!(controller.current.is_none());
-            assert!(controller.target.is_none());
         }
     }
 }

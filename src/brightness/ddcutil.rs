@@ -1,3 +1,4 @@
+use crate::brightness::BrightnessRange;
 use anyhow::{anyhow, Result};
 use ddc_hi::{Ddc, Display, FeatureCode};
 use itertools::Itertools;
@@ -48,6 +49,12 @@ impl DdcUtil {
             .handle
             .set_vcp_feature(DDC_BRIGHTNESS_FEATURE, value as u16)?;
         Ok(value)
+    }
+    pub fn range(&self) -> BrightnessRange {
+        BrightnessRange {
+            min: self.min_brightness,
+            max: self.max_brightness,
+        }
     }
 }
 

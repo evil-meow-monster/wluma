@@ -1,3 +1,4 @@
+use crate::brightness::BrightnessRange;
 use crate::device_file::{read, write};
 use anyhow::{anyhow, Error, Result};
 use dbus::channel::Sender;
@@ -157,6 +158,12 @@ impl Backlight {
             Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(value),
             Err(err) => Err(err.into()),
             _ => Ok(value),
+        }
+    }
+    pub fn range(&self) -> BrightnessRange {
+        BrightnessRange {
+            min: self.min_brightness,
+            max: self.max_brightness,
         }
     }
 }

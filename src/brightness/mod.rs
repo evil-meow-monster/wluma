@@ -19,6 +19,11 @@ pub enum Brightness {
     },
 }
 
+pub struct BrightnessRange {
+    pub min: u64,
+    pub max: u64,
+}
+
 impl Brightness {
     pub async fn get(&mut self) -> Result<u64> {
         match self {
@@ -40,6 +45,15 @@ impl Brightness {
                 assert_eq!(set.remove(0), value);
                 Ok(value)
             }
+        }
+    }
+    pub fn range(&self) -> BrightnessRange {
+        match self {
+            Brightness::DdcUtil(b) => b.range(),
+            Brightness::Backlight(b) => b.range(),
+
+            #[cfg(test)]
+            Brightness::Mock { .. } => BrightnessRange { min: 0, max: 100 },
         }
     }
 }
