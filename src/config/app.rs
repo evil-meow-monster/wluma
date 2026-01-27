@@ -59,6 +59,9 @@ pub struct BacklightOutput {
     pub capturer: Capturer,
     pub min_brightness: u64,
     pub predictor: Predictor,
+    pub min_transition_duration_ms: u64,
+    pub max_transition_duration_ms: u64,
+    pub transition_step_interval_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +70,9 @@ pub struct DdcUtilOutput {
     pub capturer: Capturer,
     pub min_brightness: u64,
     pub predictor: Predictor,
+    pub min_transition_duration_ms: u64,
+    pub max_transition_duration_ms: u64,
+    pub transition_step_interval_ms: u64,
 }
 
 #[derive(Debug, Clone)]

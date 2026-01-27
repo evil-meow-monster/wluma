@@ -72,6 +72,9 @@ pub struct BacklightOutput {
     pub path: String,
     pub capturer: Option<Capturer>,
     pub predictor: Option<Predictor>,
+    pub min_transition_duration_ms: Option<u64>,
+    pub max_transition_duration_ms: Option<u64>,
+    pub transition_step_interval_ms: Option<u64>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -79,6 +82,9 @@ pub struct DdcUtilOutput {
     pub name: String,
     pub capturer: Option<Capturer>,
     pub predictor: Option<Predictor>,
+    pub min_transition_duration_ms: Option<u64>,
+    pub max_transition_duration_ms: Option<u64>,
+    pub transition_step_interval_ms: Option<u64>,
 }
 
 #[derive(Deserialize, Debug)]

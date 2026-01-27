@@ -76,6 +76,9 @@ fn parse() -> Result<app::Config, toml::de::Error> {
                     min_brightness: 1,
                     capturer: match_capturer(o.capturer.unwrap_or_default()),
                     predictor: match_predictor(o.predictor.unwrap_or_default()),
+                    min_transition_duration_ms: o.min_transition_duration_ms.unwrap_or(400),
+                    max_transition_duration_ms: o.max_transition_duration_ms.unwrap_or(3000),
+                    transition_step_interval_ms: o.transition_step_interval_ms.unwrap_or(33),
                 })
             })
             .chain(file_config.output.ddcutil.into_iter().map(|o| {
@@ -84,6 +87,9 @@ fn parse() -> Result<app::Config, toml::de::Error> {
                     min_brightness: 1,
                     capturer: match_capturer(o.capturer.unwrap_or_default()),
                     predictor: match_predictor(o.predictor.unwrap_or_default()),
+                    min_transition_duration_ms: o.min_transition_duration_ms.unwrap_or(400),
+                    max_transition_duration_ms: o.max_transition_duration_ms.unwrap_or(3000),
+                    transition_step_interval_ms: o.transition_step_interval_ms.unwrap_or(33),
                 })
             }))
             .chain(file_config.keyboard.into_iter().map(|k| {
@@ -95,6 +101,9 @@ fn parse() -> Result<app::Config, toml::de::Error> {
                     predictor: app::Predictor::Adaptive {
                         luma_threshold: file::default_luma_threshold(),
                     },
+                    min_transition_duration_ms: 400,
+                    max_transition_duration_ms: 3000,
+                    transition_step_interval_ms: 33,
                 })
             }))
             .collect(),

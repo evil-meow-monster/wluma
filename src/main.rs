@@ -64,10 +64,35 @@ async fn main() {
 
                 match brightness {
                     Ok(b) => {
+                        let output_clone_clone = output_clone.clone();
                         tasks.push(smol::spawn(async {
-                            brightness::Controller::new(b, user_tx, prediction_rx)
-                                .run()
-                                .await;
+                            let (
+                                min_transition_duration_ms,
+                                max_transition_duration_ms,
+                                transition_step_interval_ms,
+                            ) = match output_clone_clone {
+                                config::Output::Backlight(cfg) => (
+                                    cfg.min_transition_duration_ms,
+                                    cfg.max_transition_duration_ms,
+                                    cfg.transition_step_interval_ms,
+                                ),
+                                config::Output::DdcUtil(cfg) => (
+                                    cfg.min_transition_duration_ms,
+                                    cfg.max_transition_duration_ms,
+                                    cfg.transition_step_interval_ms,
+                                ),
+                            };
+
+                            brightness::Controller::new(
+                                b,
+                                user_tx,
+                                prediction_rx,
+                                min_transition_duration_ms,
+                                max_transition_duration_ms,
+                                transition_step_interval_ms,
+                            )
+                            .run()
+                            .await;
                         }));
 
                         let predictor = match output_clone.clone() {

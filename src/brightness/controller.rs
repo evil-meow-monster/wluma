@@ -6,9 +6,9 @@ use crate::channel_ext::ReceiverExt;
 use super::Brightness;
 use std::time::Duration;
 
-const MIN_TRANSITION_DURATION_MS: u64 = 400;
-const MAX_TRANSITION_DURATION_MS: u64 = 3000;
-const TRANSITION_STEP_INTERVAL_MS: u64 = 33; // 33ms ~= 30fps, 16ms ~= 60fps, 7ms ~= 144fps
+// const MIN_TRANSITION_DURATION_MS: u64 = 400;
+// const MAX_TRANSITION_DURATION_MS: u64 = 3000;
+// const TRANSITION_STEP_INTERVAL_MS: u64 = 33; // 33ms ~= 30fps, 16ms ~= 60fps, 7ms ~= 144fps
 const WAITING_SLEEP_MS: u64 = 100;
 
 pub struct Controller {
@@ -17,6 +17,9 @@ pub struct Controller {
     prediction_rx: Receiver<u64>,
     current: Option<u64>,
     target: Option<Target>,
+    min_transition_duration_ms: u64,
+    max_transition_duration_ms: u64,
+    transition_step_interval_ms: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -33,13 +36,23 @@ impl Target {
 }
 
 impl Controller {
-    pub fn new(brightness: Brightness, user_tx: Sender<u64>, prediction_rx: Receiver<u64>) -> Self {
+    pub fn new(
+        brightness: Brightness,
+        user_tx: Sender<u64>,
+        prediction_rx: Receiver<u64>,
+        min_transition_duration_ms: u64,
+        max_transition_duration_ms: u64,
+        transition_step_interval_ms: u64,
+    ) -> Self {
         Self {
             brightness,
             user_tx,
             prediction_rx,
             current: None,
             target: None,
+            min_transition_duration_ms,
+            max_transition_duration_ms,
+            transition_step_interval_ms,
         }
     }
 
@@ -96,16 +109,19 @@ impl Controller {
 
                 // Scale duration proportionally to the change magnitude:
                 // transition_duration = (change_amount / total_range) * MAX_DURATION
-                let transition_duration_ms = ((diff as u128 * MAX_TRANSITION_DURATION_MS as u128)
+                let transition_duration_ms = ((diff as u128
+                    * self.max_transition_duration_ms as u128)
                     / total_range as u128) as u64;
-                let transition_duration_ms = transition_duration_ms
-                    .clamp(MIN_TRANSITION_DURATION_MS, MAX_TRANSITION_DURATION_MS);
+                let transition_duration_ms = transition_duration_ms.clamp(
+                    self.min_transition_duration_ms,
+                    self.max_transition_duration_ms,
+                );
 
-                let max_steps = (transition_duration_ms / TRANSITION_STEP_INTERVAL_MS).max(1);
+                let max_steps = (transition_duration_ms / self.transition_step_interval_ms).max(1);
                 let num_steps = diff.min(max_steps).max(1);
                 let step_size = diff.div_ceil(num_steps);
                 let step_delay_ms =
-                    (transition_duration_ms / num_steps).max(TRANSITION_STEP_INTERVAL_MS);
+                    (transition_duration_ms / num_steps).max(self.transition_step_interval_ms);
 
                 let step = if desired > current {
                     step_size as i64
@@ -159,7 +175,7 @@ mod tests {
     fn create_controller(brightness: Brightness) -> (Controller, Receiver<u64>, Sender<u64>) {
         let (user_tx, user_rx) = bounded(10);
         let (prediction_tx, prediction_rx) = bounded(10);
-        let controller = Controller::new(brightness, user_tx, prediction_rx);
+        let controller = Controller::new(brightness, user_tx, prediction_rx, 400, 3000, 33);
         (controller, user_rx, prediction_tx)
     }
 
@@ -307,7 +323,7 @@ mod tests {
 
             ctrl.update_target(51);
 
-            assert!(ctrl.target.unwrap().step_delay_ms >= TRANSITION_STEP_INTERVAL_MS);
+            assert!(ctrl.target.unwrap().step_delay_ms >= 33);
         }
 
         #[test]
